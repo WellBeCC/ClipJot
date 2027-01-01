@@ -2,6 +2,7 @@ import type { Tab } from "../types/tab"
 import type { Annotation } from "../types/annotations"
 import { renderRedactionRegion } from "./useRedaction"
 import { sanitizeHtml } from "./useTextEditing"
+import { getContrastTextColor } from "../utils/contrast"
 
 export interface ExportResult {
   blob: Blob
@@ -365,8 +366,10 @@ export function serializeAnnotationsToSvg(
         parts.push(
           `<circle cx="${a.x}" cy="${a.y}" r="${a.radius}" fill="${fillColor}" stroke="${stroke}" stroke-width="${a.strokeWidth}"/>`,
         )
+        // The number contrasts with the fill (mirror CalloutAnnotation.vue).
+        // The stroke color is the same as the fill, so it would be invisible.
         parts.push(
-          `<text x="${a.x}" y="${a.y}" text-anchor="middle" dominant-baseline="central" fill="${stroke}" font-size="${a.radius}" font-family="sans-serif">${a.number}</text>`,
+          `<text x="${a.x}" y="${a.y}" text-anchor="middle" dominant-baseline="central" fill="${getContrastTextColor(fillColor)}" font-size="${a.radius}" font-family="system-ui, -apple-system, sans-serif" font-weight="bold">${a.number}</text>`,
         )
         break
       }

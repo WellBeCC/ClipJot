@@ -222,6 +222,35 @@ describe("CSS variable resolution", () => {
     expect(svg).not.toContain("var(")
   })
 
+  test.each([
+    ["#AF3029", "#ffffff"],
+    ["#FFFCF0", "#000000"],
+    ["var(--callout-fill, #FFFCF0)", "#000000"],
+  ])("callout number contrasts with its %s fill", (color, expected) => {
+    // The callout tool stores the same color as both fill and stroke
+    const svg = serializeAnnotationsToSvg(
+      [
+        {
+          id: "c1",
+          type: "callout",
+          x: 50,
+          y: 50,
+          rotation: 0,
+          strokeColor: color,
+          strokeWidth: 0,
+          selected: false,
+          number: 7,
+          radius: 16,
+          fillColor: color,
+        },
+      ],
+      200,
+      200,
+    )
+    const text = svg.match(/<text[^>]*>7<\/text>/)?.[0]
+    expect(text).toContain(`fill="${expected}"`)
+  })
+
   test("serializeAnnotationsToSvg applies color resolution to text", () => {
     const annotations: Annotation[] = [
       {
