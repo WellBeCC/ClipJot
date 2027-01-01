@@ -1,3 +1,7 @@
+# Builds the installers for a version tag and puts them into a draft GitHub release.
+# The macOS build is signed with Developer ID and notarized. Its secrets live in the
+# "release" environment: CERTIFICATE_P12 (base64), CERTIFICATE_PASSWORD, NOTARY_KEY
+# (content of the .p8 file), NOTARY_KEY_ID and NOTARY_ISSUER_ID.
 name: Build
 
 on:
@@ -17,10 +21,12 @@ jobs:
         include:
           - platform: macos-latest
             args: --target universal-apple-darwin
+            environment: release
           - platform: windows-latest
             args: ''
 
     runs-on: ${{ matrix.platform }}
+    environment: ${{ matrix.environment }}
 
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +49,51 @@ jobs:
 
       - name: Install frontend dependencies
         run: bun install
+
+      - name: Prepare the signing keychain (macOS)
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE_P12: ${{ secrets.CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          # Without these Tauri would quietly build an unsigned or unnotarized app
+          for name in CERTIFICATE_P12 CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            [ -n "${!name}" ] || { echo "::error::The secret $name is not set"; exit 1; }
+          done
+
+          umask 077
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 7200 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+          # Apple's public intermediate certificate, pinned by its checksum
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/g2.cer"
+          echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  $RUNNER_TEMP/g2.cer" | shasum -a 256 -c -
+          security add-certificates -k "$KEYCHAIN" "$RUNNER_TEMP/g2.cer"
+
+          printf '%s' "$CERTIFICATE_P12" | base64 -D > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN" -f pkcs12 -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)"
+          [ -n "$IDENTITY" ] || { echo "::error::No Developer ID Application certificate in CERTIFICATE_P12"; exit 1; }
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+
+          # Tauri signs the app and the disk image, and notarizes the app, when it finds these
+          {
+            echo "APPLE_SIGNING_IDENTITY=$IDENTITY"
+            echo "APPLE_API_KEY=$NOTARY_KEY_ID"
+            echo "APPLE_API_ISSUER=$NOTARY_ISSUER_ID"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8"
+          } >> "$GITHUB_ENV"
 
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
@@ -69,11 +120,25 @@ jobs:
           gh release upload ${{ github.ref_name }} ClipJot_x64-setup.exe --clobber
           gh release upload ${{ github.ref_name }} ClipJot_x64.msi --clobber
 
-      - name: Upload stable-named artifacts (macOS)
+      - name: Notarize the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          DMG=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
+          ./scripts/notarize-dmg.sh "$DMG"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - name: Upload the notarized disk image (macOS)
         if: runner.os == 'macOS'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          DMG=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg | head -1)
+          # Replaces the disk image uploaded by tauri-action, which has no notarization ticket
           cp "$DMG" ClipJot_universal.dmg
-          gh release upload ${{ github.ref_name }} ClipJot_universal.dmg --clobber
+          gh release upload ${{ github.ref_name }} "$DMG" ClipJot_universal.dmg --clobber
+
+      - name: Remove the signing keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"

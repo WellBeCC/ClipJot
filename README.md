@@ -71,6 +71,8 @@ bun scripts/bump-version.ts 1.1.0
 
 This updates `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`, then creates a commit, a `v*` tag, and pushes both. The CI workflow picks up the tag and builds a draft GitHub release automatically.
 
+The macOS app and disk image are signed with Developer ID and notarized by Apple. This needs the secrets `CERTIFICATE_P12` (base64), `CERTIFICATE_PASSWORD`, `NOTARY_KEY` (content of the `.p8` file), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` in the `release` environment of the GitHub repository. The macOS build fails when any of them is missing.
+
 ## Testing
 
 ```bash
